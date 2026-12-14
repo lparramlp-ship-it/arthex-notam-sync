@@ -1,0 +1,51 @@
+# Copia de NOTAM de Chile para ARTHEX Trace: cada 10 minutos (GitHub puede atrasar
+# las ejecuciones programadas unos minutos; la FAA admite una consulta cada 3).
+name: notam
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+
+# Nunca dos vueltas a la vez: la segunda espera a la primera.
+concurrency:
+  group: notam
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write # solo para el paso que evita que GitHub apague el horario
+
+jobs:
+  copiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Copiar NOTAM de Chile a D1
+        run: npm run sync
+        env:
+          FAA_CLIENT_ID: ${{ secrets.FAA_CLIENT_ID }}
+          FAA_CLIENT_SECRET: ${{ secrets.FAA_CLIENT_SECRET }}
+          NMS_BASE_URL: ${{ vars.NMS_BASE_URL }}
+          NMS_AUTH_URL: ${{ vars.NMS_AUTH_URL }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+
+      # En un repositorio público, GitHub apaga los horarios tras 60 días sin actividad.
+      # Una vez al día (las vueltas de las 00 h UTC) se vuelve a habilitar el flujo.
+      # No crea commits. Corre aunque la copia haya fallado.
+      - name: Mantener activo el horario
+        if: always() && github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%H)" = "00" ]; then
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/notam.yml/enable" && echo "Horario renovado."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}

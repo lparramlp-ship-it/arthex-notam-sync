@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { esDeChile, leerCambios } from '../src/aixm.mjs';
+import { ClienteD1 } from '../src/d1.mjs';
+import { paso } from '../src/sync.mjs';
+
+const fx = (n) => readFileSync(new URL(`./fixtures/${n}`, import.meta.url), 'utf8');
+// Las muestras reales de la FAA son de EE. UU. y Filipinas: se «chilenizan» para la prueba.
+const CARGA = fx('nms_initial_load_sample.xml').replaceAll('KZBW', 'SCEL').replaceAll('>ZBW<', '>SCEL<');
+const CANCEL = fx('nms_cancel_sample.xml').replaceAll('RPHI', 'SCFZ');
+const HORA = 3_600_000;
+const T0 = Date.parse('2025-09-12T18:00:00Z'); // fecha de las muestras de la FAA
+
+/** D1 falsa: SQLite en memoria detrás del mismo protocolo HTTP de Cloudflare. */
+function d1Falsa() {
+  const s = new DatabaseSync(':memory:');
+  s.exec(fx('esquema.sql'));
+  const llamadas = [];
+  const fetch = async (_url, init) => {
+    const { sql, params } = JSON.parse(init.body);
+    llamadas.push(sql);
+    const st = s.prepare(sql);
+    const results = /^\s*SELECT/i.test(sql) ? st.all(...params) : (st.run(...params), []);
+    return new Response(JSON.stringify({ success: true, result: [{ results }] }));
+  };
+  return { s, llamadas, db: new ClienteD1({ cuenta: 'c', base: 'b', token: 't', fetch }) };
+}
+
+function faaFalsa({ carga = CARGA, cambios = [] } = {}) {
+  const pedidos = [];
+  return {
+    pedidos,
+    async json(ruta, params, headers) {
+      pedidos.push({ ruta, params, headers });
+      if (ruta === '/v1/notams/il/INTERNATIONAL') return { status: 'Success', data: { url: '/v1/content/abc' } };
+      if (ruta === '/v1/notams') return { status: 'Success', data: { aixm: cambios } };
+      throw new Error(`ruta inesperada ${ruta}`);
+    },
+    urlContenido: (r) => `https://faa.test/nmsapi${r}`,
+    async *descargar() {
+      for (let i = 0; i < carga.length; i += 500) yield carga.slice(i, i + 500);
+    },
+  };
+}
+
+test('filtro de Chile: solo códigos OACI SC**', () => {
+  assert.ok(esDeChile({ icao: 'SCEL', ubicacion: 'SCEL' }));
+  assert.ok(esDeChile({ icao: '', ubicacion: 'SCFZ' }));
+  assert.ok(!esDeChile({ icao: 'KZBW', ubicacion: 'ZBW' }));
+  assert.ok(!esDeChile({ icao: 'SAEZ', ubicacion: 'SAEZ' }));
+  assert.ok(!esDeChile({ icao: 'SCELX', ubicacion: '' }));
+});
+
+test('primera vuelta: carga completa INTERNATIONAL, guarda solo Chile y deja el cursor', async () => {
+  const { s, db } = d1Falsa();
+  const faa = faaFalsa();
+  const r = await paso(faa, db, T0);
+  assert.equal(r.tipo, 'COMPLETA');
+  assert.equal(r.leidos, 2);
+  assert.equal(r.chile, 1);
+  assert.equal(faa.pedidos[0].ruta, '/v1/notams/il/INTERNATIONAL');
+  assert.equal(faa.pedidos[0].headers.nmsResponseFormat, 'AIXM');
+  const filas = s.prepare('SELECT icao, referencia, retirado FROM notams').all();
+  assert.deepEqual(filas.map((f) => ({ ...f })), [{ icao: 'SCEL', referencia: 'BDR 04/221', retirado: null }]);
+  const e = s.prepare('SELECT * FROM notam_sync').get();
+  assert.equal(e.ultima_completa, new Date(T0).toISOString());
+  assert.equal(e.vigentes, 1);
+  assert.equal(e.ultimo_error, null);
+  assert.ok(Date.parse(e.cursor) >= T0 - 23 * HORA && Date.parse(e.cursor) <= T0);
+});
+
+test('vueltas siguientes: solo cambios, y no reescribe lo que no cambió', async () => {
+  const { s, db, llamadas } = d1Falsa();
+  await paso(faaFalsa(), db, T0);
+  const faa = faaFalsa({ cambios: [CANCEL] });
+  const r = await paso(faa, db, T0 + 10 * 60_000);
+  assert.equal(r.tipo, 'CAMBIOS');
+  assert.equal(r.escritos, 1);
+  assert.equal(faa.pedidos[0].ruta, '/v1/notams');
+  assert.equal(faa.pedidos[0].params.classification, 'INTERNATIONAL');
+  assert.match(faa.pedidos[0].params.lastUpdatedDate, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  const c = s.prepare("SELECT tipo, cancelado FROM notams WHERE icao = 'SCFZ'").get();
+  assert.equal(c.tipo, 'R');
+  assert.ok(c.cancelado);
+  // El mismo cambio otra vez no escribe nada.
+  const antes = llamadas.filter((q) => q.startsWith('INSERT')).length;
+  const r2 = await paso(faaFalsa({ cambios: [CANCEL] }), db, T0 + 20 * 60_000);
+  assert.equal(r2.escritos, 0);
+  assert.equal(llamadas.filter((q) => q.startsWith('INSERT')).length, antes);
+});
+
+test('la carga completa del día siguiente retira lo que ya no viene', async () => {
+  const { s, db } = d1Falsa();
+  await paso(faaFalsa(), db, T0);
+  await paso(faaFalsa({ cambios: [CANCEL] }), db, T0 + HORA);
+  const r = await paso(faaFalsa(), db, T0 + 25 * HORA);
+  assert.equal(r.tipo, 'COMPLETA');
+  assert.equal(r.retirados, 1);
+  assert.ok(s.prepare("SELECT retirado FROM notams WHERE icao = 'SCFZ'").get().retirado);
+  assert.equal(s.prepare("SELECT retirado FROM notams WHERE icao = 'SCEL'").get().retirado, null);
+});
+
+test('si la carga trae NOTAM pero ninguno de Chile, no retira nada', async () => {
+  const { s, db } = d1Falsa();
+  await paso(faaFalsa(), db, T0);
+  await assert.rejects(paso(faaFalsa({ carga: fx('nms_initial_load_sample.xml') }), db, T0 + 25 * HORA), /ninguno de Chile/);
+  assert.equal(s.prepare('SELECT COUNT(*) n FROM notams WHERE retirado IS NULL').get().n, 1);
+  assert.match(s.prepare('SELECT ultimo_error FROM notam_sync').get().ultimo_error, /ninguno de Chile/);
+});
+
+test('una carga completa fallida no se reintenta antes de 24 h (límite de la FAA)', async () => {
+  const { s, db } = d1Falsa();
+  const mala = faaFalsa();
+  mala.descargar = async function* () {
+    throw new Error('corte de red');
+  };
+  await assert.rejects(paso(mala, db, T0), /corte de red/);
+  const e = s.prepare('SELECT intento_completa, error_en FROM notam_sync').get();
+  assert.equal(e.intento_completa, new Date(T0).toISOString());
+  const faa = faaFalsa();
+  const r = await paso(faa, db, T0 + HORA);
+  assert.equal(r.tipo, 'ESPERA');
+  assert.equal(faa.pedidos.length, 0);
+  assert.equal((await paso(faaFalsa(), db, T0 + 24 * HORA)).tipo, 'COMPLETA');
+});
+
+test('limpia lo vencido hace más de 3 días y conserva lo vigente', async () => {
+  const { s, db } = d1Falsa();
+  await paso(faaFalsa(), db, T0);
+  s.prepare("INSERT INTO notams (nms_id, icao, ubicacion, referencia, tipo, clasificacion, hasta, horario, texto, huella, guardado) VALUES ('viejo', 'SCIE', 'SCIE', 'A0001/25', 'N', 'INTL', ?, '', 'x', 'h', 'g')").run(new Date(T0 - 4 * 24 * HORA).toISOString());
+  await paso(faaFalsa(), db, T0 + 25 * HORA);
+  assert.deepEqual(s.prepare('SELECT icao FROM notams').all().map((f) => f.icao), ['SCEL']);
+});
+
+test('el lector de cambios rechaza respuestas sin éxito', () => {
+  assert.throws(() => leerCambios({ status: 'Failure', message: 'x' }));
+});

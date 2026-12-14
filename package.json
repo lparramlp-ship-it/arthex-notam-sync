@@ -1,0 +1,17 @@
+{
+  "name": "arthex-notam-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Copia de NOTAM de Chile desde la FAA NMS-API a la base D1 de ARTHEX Trace.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "sync": "node src/sync.mjs",
+    "test": "node --test --no-warnings=ExperimentalWarning \"test/**/*.test.mjs\""
+  },
+  "dependencies": {
+    "saxes": "^6.0.0"
+  }
+}
