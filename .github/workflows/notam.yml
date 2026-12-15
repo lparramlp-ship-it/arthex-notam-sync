@@ -1,4 +1,4 @@
-# Copia de NOTAM de Chile para ARTHEX Trace: cada 10 minutos, en minutos impares
+# Copia de NOTAM de Chile para ARTHEX Trace: cada 10 minutos, en minutos impares. 
 # (:03, :13…): a la hora en punto GitHub está saturado y atrasa o salta ejecuciones.
 # La FAA admite una consulta cada 3 minutos.
 name: notam
