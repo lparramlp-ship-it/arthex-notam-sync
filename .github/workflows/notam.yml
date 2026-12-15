@@ -1,10 +1,11 @@
-# Copia de NOTAM de Chile para ARTHEX Trace: cada 10 minutos (GitHub puede atrasar
-# las ejecuciones programadas unos minutos; la FAA admite una consulta cada 3).
+# Copia de NOTAM de Chile para ARTHEX Trace: cada 10 minutos, en minutos impares
+# (:03, :13…): a la hora en punto GitHub está saturado y atrasa o salta ejecuciones.
+# La FAA admite una consulta cada 3 minutos.
 name: notam
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '3-59/10 * * * *'
   workflow_dispatch: {}
 
 # Nunca dos vueltas a la vez: la segunda espera a la primera.
