@@ -49,6 +49,26 @@ y guarda en la base D1 `trace-app` de Cloudflare **solo** los NOTAM con indicado
 
 Los secretos van solo en GitHub. Nunca en el código, en un commit ni en un chat.
 
+## Respaldo del horario (Cloudflare)
+
+El horario de GitHub (`schedule`) no se disparó nunca en este repositorio. El Worker
+`arthex-notam-disparador` (`disparador/`, plan gratuito de Cloudflare) lanza `notam.yml`
+cada 10 minutos por `workflow_dispatch`. Si el horario de GitHub vuelve a funcionar no hay
+doble trabajo: el flujo tiene `concurrency` y la copia respeta los límites de la FAA.
+
+1. **Token de GitHub.** Settings → Developer settings → Personal access tokens →
+   Fine-grained tokens → Generate new token. Repository access: *Only select
+   repositories* → `arthex-notam-sync`. Permissions → Repository → **Actions: Read and
+   write** (nada más). Anotar el vencimiento: al vencer, la copia vuelve a detenerse.
+2. **Worker.** Cloudflare → Workers & Pages → Create → Import a repository →
+   `arthex-notam-sync`. Nombre: `arthex-notam-disparador` (igual que en
+   `disparador/wrangler.jsonc`). Root directory: `disparador`. Build command: vacío.
+   Deploy command: `npx wrangler deploy`.
+3. **Secreto.** En el Worker: Settings → Variables and Secrets → Add → tipo *Secret*,
+   nombre `GITHUB_TOKEN`, valor: el token. Nunca en el código ni en un chat.
+4. **Comprobar.** En unos 10 minutos, Actions muestra vueltas `workflow_dispatch`. Si no,
+   el registro del Worker (Observability) dice qué respondió GitHub.
+
 ## Desarrollo
 
 ```sh

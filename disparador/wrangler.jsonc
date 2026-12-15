@@ -1,0 +1,10 @@
+// Respaldo del horario de la copia de NOTAM: ver index.mjs.
+{
+  "name": "arthex-notam-disparador",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "observability": { "enabled": true }
+}
