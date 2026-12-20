@@ -22,6 +22,10 @@ y guarda en la base D1 `trace-app` de Cloudflare **solo** los NOTAM con indicado
   se borra a los 3 días.
 - Una carga completa fallida **no** se reintenta antes de 24 h (se arriesga el bloqueo de
   las claves). Mientras tanto el programa espera y lo deja anotado.
+- El pedido de token se reintenta dos veces (a los 20 y a los 60 s) si la FAA responde
+  403, 429 o 5xx, o no hay conexión: el servicio de token rechaza a veces credenciales
+  válidas y la vuelta siguiente funciona. Un 401 no se reintenta. Solo se reintenta el
+  token, nunca las consultas, que tienen su propio límite.
 - Si la carga completa trae NOTAM pero ninguno de Chile, no retira nada y registra el error.
 - El estado (`notam_sync`) dice cuándo fue la última copia buena y el último error: la app
   avisa si la copia está atrasada.

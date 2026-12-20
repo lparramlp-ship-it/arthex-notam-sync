@@ -43,3 +43,53 @@ test('descarga y descomprime gzip por trozos; rechaza ZIP', async () => {
     for await (const _ of c2.descargar('https://api-nms.aim.faa.gov/nmsapi/v1/content/x'));
   }, /ZIP/);
 });
+
+function clienteToken(respuestas) {
+  const esperas = [];
+  let pedidosToken = 0;
+  const fetch = async (url) => {
+    if (url.endsWith('/v1/auth/token')) {
+      const r = respuestas[pedidosToken++];
+      if (r === 'red') throw new TypeError('fetch failed');
+      return r === 200 ? Response.json({ access_token: 'tok', expires_in: '1799' }) : new Response('no', { status: r });
+    }
+    return Response.json({ status: 'Success', data: { aixm: [] } });
+  };
+  const c = new ClienteFaa({ base: 'https://api-nms.aim.faa.gov/nmsapi', id: 'id', secreto: 'sec', fetch, dormir: async (ms) => { esperas.push(ms); } });
+  return { c, esperas, pedidos: () => pedidosToken };
+}
+
+test('un 403 pasajero del token se reintenta tras esperar y la consulta sigue', async () => {
+  const { c, esperas, pedidos } = clienteToken([403, 200]);
+  await c.json('/v1/notams');
+  assert.equal(pedidos(), 2);
+  assert.deepEqual(esperas, [20_000]);
+});
+
+test('429, 5xx y la falta de conexión también se reintentan', async () => {
+  for (const primera of [429, 503, 'red']) {
+    const { c, pedidos } = clienteToken([primera, 200]);
+    await c.json('/v1/notams');
+    assert.equal(pedidos(), 2, String(primera));
+  }
+});
+
+test('si el 403 persiste tras dos reintentos, la vuelta falla con el mismo mensaje', async () => {
+  const { c, esperas, pedidos } = clienteToken([403, 403, 403, 200]);
+  await assert.rejects(c.json('/v1/notams'), /rechazó las credenciales de la NMS-API \(HTTP 403\)/);
+  assert.equal(pedidos(), 3);
+  assert.deepEqual(esperas, [20_000, 60_000]);
+});
+
+test('un 401 (credenciales malas) no se reintenta', async () => {
+  const { c, esperas, pedidos } = clienteToken([401, 200]);
+  await assert.rejects(c.json('/v1/notams'), /HTTP 401/);
+  assert.equal(pedidos(), 1);
+  assert.deepEqual(esperas, []);
+});
+
+test('sin conexión persistente se informa como falta de conexión', async () => {
+  const { c, pedidos } = clienteToken(['red', 'red', 'red']);
+  await assert.rejects(c.json('/v1/notams'), /No se pudo conectar/);
+  assert.equal(pedidos(), 3);
+});
