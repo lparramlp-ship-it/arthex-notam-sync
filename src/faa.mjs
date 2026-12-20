@@ -9,11 +9,15 @@ import { Readable } from 'node:stream';
 const JSON_MAX = 32 * 1024 * 1024;
 const DESCARGA_MAX = 1024 * 1024 * 1024; // 1 GB comprimido o no
 const ESPERA_MIN = 1100; // ms entre llamadas (preproducción admite 1 por segundo)
+// El servicio de token de la FAA responde a veces 403 (o 429/5xx) con credenciales
+// válidas: la vuelta siguiente funciona. Se reintenta solo el token, tras estas esperas.
+const ESPERAS_TOKEN = [20_000, 60_000];
+const TRANSITORIO = (s) => s === 403 || s === 429 || s >= 500;
 
 export class ErrorFaa extends Error {}
 
 export class ClienteFaa {
-  /** @param {{base: string, auth?: string, id: string, secreto: string, fetch?: typeof fetch}} c */
+  /** @param {{base: string, auth?: string, id: string, secreto: string, fetch?: typeof fetch, esperasToken?: number[], dormir?: (ms: number) => Promise<void>}} c */
   constructor(c) {
     const u = new URL(c.base);
     if (u.protocol !== 'https:') throw new ErrorFaa('NMS_BASE_URL debe ser https.');
@@ -24,6 +28,8 @@ export class ClienteFaa {
     this.id = c.id;
     this.secreto = c.secreto;
     this.fetch = c.fetch ?? globalThis.fetch;
+    this.esperasToken = c.esperasToken ?? ESPERAS_TOKEN;
+    this.dormir = c.dormir ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.token = null;
     this.vence = 0;
     this.ultima = 0;
@@ -42,15 +48,32 @@ export class ClienteFaa {
 
   async #autorizar() {
     if (this.token && Date.now() < this.vence) return this.token;
-    const r = await this.#llamar(this.auth, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${this.id}:${this.secreto}`).toString('base64')}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
-      body: 'grant_type=client_credentials',
-    });
+    let r;
+    for (let i = 0; ; i++) {
+      let fallo = null;
+      r = null;
+      try {
+        r = await this.#llamar(this.auth, {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${this.id}:${this.secreto}`).toString('base64')}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: 'grant_type=client_credentials',
+        });
+      } catch (e) {
+        fallo = e; // sin conexión: también es transitorio
+      }
+      const transitorio = fallo !== null || !r.ok && TRANSITORIO(r.status);
+      if (!transitorio || i >= this.esperasToken.length) {
+        if (fallo) throw fallo;
+        break;
+      }
+      const espera = this.esperasToken[i];
+      console.warn(`Aviso: el token de la NMS-API falló (${fallo ? 'sin conexión' : `HTTP ${r.status}`}); se reintenta en ${Math.round(espera / 1000)} s.`);
+      await this.dormir(espera);
+    }
     if (!r.ok) throw new ErrorFaa(`La FAA rechazó las credenciales de la NMS-API (HTTP ${r.status}).`);
     let d;
     try {
