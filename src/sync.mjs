@@ -18,7 +18,7 @@ import { ClienteFaa } from './faa.mjs';
 const HORA = 3_600_000;
 const DELTA_MAX = 23 * HORA; // la consulta de cambios no puede ir más de 24 h atrás
 const TRASLAPE = 5 * 60_000; // margen por lo modificado mientras se generaba la carga completa
-const LIMPIAR = 3 * 24 * HORA; // lo vencido, cancelado o retirado se borra a los 3 días
+const LIMPIAR = 3 * 24 * HORA; // lo vencido (término firme), cancelado o retirado se borra a los 3 días
 
 const iso = (ms) => new Date(ms).toISOString();
 const fechaFaa = (ms) => iso(ms).replace(/\.\d{3}Z$/, 'Z');
@@ -75,8 +75,9 @@ async function cargaCompleta(faa, db, ahora) {
     const ids = retirar.slice(i, i + 90);
     await db.consultar(`UPDATE notams SET retirado = ? WHERE nms_id IN (${ids.map(() => '?').join(', ')})`, [iso(ahora), ...ids]);
   }
+  // Un término estimado (EST) no vence solo: se borra cuando la FAA deja de entregarlo o lo cancelan.
   const limite = iso(ahora - LIMPIAR);
-  await db.consultar('DELETE FROM notams WHERE (hasta IS NOT NULL AND hasta < ?) OR (retirado IS NOT NULL AND retirado < ?) OR (cancelado IS NOT NULL AND cancelado < ?)', [limite, limite, limite]);
+  await db.consultar('DELETE FROM notams WHERE (hasta IS NOT NULL AND hasta_estimado = 0 AND hasta < ?) OR (retirado IS NOT NULL AND retirado < ?) OR (cancelado IS NOT NULL AND cancelado < ?)', [limite, limite, limite]);
   const generada = Number.isNaN(ms(marca)) ? ahora : Math.min(ms(marca), ahora);
   await db.consultar('UPDATE notam_sync SET ultima_completa = ?, ultimo_ok = ?, cursor = ?, ultimo_error = NULL, vigentes = ? WHERE id = 1', [
     iso(ahora),

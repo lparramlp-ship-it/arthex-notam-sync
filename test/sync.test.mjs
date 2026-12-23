@@ -134,6 +134,16 @@ test('limpia lo vencido hace más de 3 días y conserva lo vigente', async () =>
   assert.deepEqual(s.prepare('SELECT icao FROM notams').all().map((f) => f.icao), ['SCEL']);
 });
 
+test('un término estimado (EST) ya pasado se conserva mientras la FAA lo siga entregando', async () => {
+  for (const [estimado, quedan] of [[1, 1], [0, 0]]) {
+    const { s, db } = d1Falsa();
+    await paso(faaFalsa(), db, T0);
+    s.prepare('UPDATE notams SET hasta = ?, hasta_estimado = ?').run(new Date(T0 - 4 * 24 * HORA).toISOString(), estimado);
+    await paso(faaFalsa(), db, T0 + 25 * HORA);
+    assert.equal(s.prepare('SELECT COUNT(*) n FROM notams').get().n, quedan);
+  }
+});
+
 test('el lector de cambios rechaza respuestas sin éxito', () => {
   assert.throws(() => leerCambios({ status: 'Failure', message: 'x' }));
 });
