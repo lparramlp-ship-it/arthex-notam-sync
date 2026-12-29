@@ -18,6 +18,7 @@ import { ClienteFaa } from './faa.mjs';
 const HORA = 3_600_000;
 const DELTA_MAX = 23 * HORA; // la consulta de cambios no puede ir más de 24 h atrás
 const TRASLAPE = 5 * 60_000; // margen por lo modificado mientras se generaba la carga completa
+const ATRASO_MAX = 30 * 60_000; // desde aquí la app avisa que la copia está atrasada: la vuelta debe fallar
 const LIMPIAR = 3 * 24 * HORA; // lo vencido (término firme), cancelado o retirado se borra a los 3 días
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -99,19 +100,32 @@ async function cambios(faa, db, estado, ahora) {
   return { tipo: 'CAMBIOS', leidos: todas.length, chile: filas.length, escritos: cambiadas.length };
 }
 
-/** Una vuelta: carga completa si toca, si no, cambios. Registra el error y lo vuelve a lanzar. */
-export async function paso(faa, db, ahora = Date.now(), reintentoHoras = 24) {
+/**
+ * Una vuelta: carga completa si toca, si no, cambios. Registra el error y lo vuelve a lanzar.
+ * Única excepción: si solo falló el token por algo pasajero y la copia tiene menos de 30 minutos,
+ * devuelve OMITIDA (la vuelta siguiente se pone al día). Todo otro error se lanza siempre.
+ * `reloj` da la hora al fallar: los reintentos del token tardan más de un minuto.
+ */
+export async function paso(faa, db, ahora = Date.now(), reintentoHoras = 24, reloj = () => ahora) {
   const [estado] = await db.consultar('SELECT * FROM notam_sync WHERE id = 1');
   if (!estado) throw new Error('Falta la fila de notam_sync: corra la migración 0003 de ARTHEX Trace.');
+  let conToken = false;
   try {
     const tocaCompleta = !estado.ultima_completa || ahora - ms(estado.ultima_completa) >= 24 * HORA || !estado.cursor || ahora - ms(estado.cursor) > DELTA_MAX;
     const puedeCompleta = !estado.intento_completa || ahora - ms(estado.intento_completa) >= reintentoHoras * HORA;
-    if (tocaCompleta && puedeCompleta) return await cargaCompleta(faa, db, ahora);
-    if (estado.cursor && ahora - ms(estado.cursor) <= DELTA_MAX) return await cambios(faa, db, estado, ahora);
+    const completa = tocaCompleta && puedeCompleta;
+    if (completa || (estado.cursor && ahora - ms(estado.cursor) <= DELTA_MAX)) {
+      // Primero el token: si falla, la carga completa NO se anota como intentada y la
+      // vuelta siguiente la repite, en vez de esperar 24 horas.
+      await faa.autorizar();
+      conToken = true;
+      return completa ? await cargaCompleta(faa, db, ahora) : await cambios(faa, db, estado, ahora);
+    }
     return { tipo: 'ESPERA', motivo: 'La última carga completa falló y la FAA admite una cada 24 horas: se reintenta cuando se cumpla el plazo.' };
   } catch (e) {
     const msj = String(e?.message ?? e).slice(0, 500);
     await db.consultar('UPDATE notam_sync SET ultimo_error = ?, error_en = ? WHERE id = 1', [msj, iso(ahora)]).catch(() => undefined);
+    if (!conToken && e?.pasajero && reloj() - ms(estado.ultimo_ok) < ATRASO_MAX) return { tipo: 'OMITIDA', motivo: msj };
     throw e;
   }
 }
@@ -125,7 +139,8 @@ async function principal() {
     secreto: env.FAA_CLIENT_SECRET,
   });
   const db = new ClienteD1({ cuenta: env.CF_ACCOUNT_ID, base: env.D1_DATABASE_ID, token: env.CF_API_TOKEN });
-  const r = await paso(faa, db, Date.now(), Number(env.NMS_REINTENTO_HORAS) || 24);
+  const r = await paso(faa, db, Date.now(), Number(env.NMS_REINTENTO_HORAS) || 24, Date.now);
+  if (r.tipo === 'OMITIDA') console.log(`::warning::${r.motivo} La copia sigue al día: se repite en la vuelta siguiente.`);
   console.log(JSON.stringify(r));
 }
 

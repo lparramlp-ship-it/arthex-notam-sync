@@ -14,7 +14,10 @@ const ESPERA_MIN = 1100; // ms entre llamadas (preproducción admite 1 por segun
 const ESPERAS_TOKEN = [20_000, 60_000];
 const TRANSITORIO = (s) => s === 403 || s === 429 || s >= 500;
 
-export class ErrorFaa extends Error {}
+export class ErrorFaa extends Error {
+  /** true si el token falló por algo transitorio (403, 429, 5xx, sin conexión): aún no se consultó nada. */
+  pasajero = false;
+}
 
 export class ClienteFaa {
   /** @param {{base: string, auth?: string, id: string, secreto: string, fetch?: typeof fetch, esperasToken?: number[], dormir?: (ms: number) => Promise<void>}} c */
@@ -46,7 +49,8 @@ export class ClienteFaa {
     }
   }
 
-  async #autorizar() {
+  /** Pide el token (o reusa el vigente). No cuenta para los límites de las consultas. */
+  async autorizar() {
     if (this.token && Date.now() < this.vence) return this.token;
     let r;
     for (let i = 0; ; i++) {
@@ -67,14 +71,21 @@ export class ClienteFaa {
       }
       const transitorio = fallo !== null || !r.ok && TRANSITORIO(r.status);
       if (!transitorio || i >= this.esperasToken.length) {
-        if (fallo) throw fallo;
+        if (fallo) {
+          fallo.pasajero = true;
+          throw fallo;
+        }
         break;
       }
       const espera = this.esperasToken[i];
       console.warn(`Aviso: el token de la NMS-API falló (${fallo ? 'sin conexión' : `HTTP ${r.status}`}); se reintenta en ${Math.round(espera / 1000)} s.`);
       await this.dormir(espera);
     }
-    if (!r.ok) throw new ErrorFaa(`La FAA rechazó las credenciales de la NMS-API (HTTP ${r.status}).`);
+    if (!r.ok) {
+      const e = new ErrorFaa(`La FAA rechazó las credenciales de la NMS-API (HTTP ${r.status}).`);
+      e.pasajero = TRANSITORIO(r.status);
+      throw e;
+    }
     let d;
     try {
       d = await r.json();
@@ -91,7 +102,7 @@ export class ClienteFaa {
   async #pedir(url, headers = {}, timeout) {
     for (const intento of [1, 2]) {
       const r = await this.#llamar(url, {
-        headers: { Authorization: `Bearer ${await this.#autorizar()}`, Accept: 'application/json', 'User-Agent': 'ARTHEX-Trace-NOTAM/1', ...headers },
+        headers: { Authorization: `Bearer ${await this.autorizar()}`, Accept: 'application/json', 'User-Agent': 'ARTHEX-Trace-NOTAM/1', ...headers },
         timeout,
       });
       if (r.status === 401 && intento === 1) {

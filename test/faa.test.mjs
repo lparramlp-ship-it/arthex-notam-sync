@@ -76,20 +76,20 @@ test('429, 5xx y la falta de conexión también se reintentan', async () => {
 
 test('si el 403 persiste tras dos reintentos, la vuelta falla con el mismo mensaje', async () => {
   const { c, esperas, pedidos } = clienteToken([403, 403, 403, 200]);
-  await assert.rejects(c.json('/v1/notams'), /rechazó las credenciales de la NMS-API \(HTTP 403\)/);
+  await assert.rejects(c.json('/v1/notams'), (e) => e.pasajero === true && /rechazó las credenciales de la NMS-API \(HTTP 403\)/.test(e.message));
   assert.equal(pedidos(), 3);
   assert.deepEqual(esperas, [20_000, 60_000]);
 });
 
 test('un 401 (credenciales malas) no se reintenta', async () => {
   const { c, esperas, pedidos } = clienteToken([401, 200]);
-  await assert.rejects(c.json('/v1/notams'), /HTTP 401/);
+  await assert.rejects(c.json('/v1/notams'), (e) => e.pasajero === false && /HTTP 401/.test(e.message));
   assert.equal(pedidos(), 1);
   assert.deepEqual(esperas, []);
 });
 
 test('sin conexión persistente se informa como falta de conexión', async () => {
   const { c, pedidos } = clienteToken(['red', 'red', 'red']);
-  await assert.rejects(c.json('/v1/notams'), /No se pudo conectar/);
+  await assert.rejects(c.json('/v1/notams'), (e) => e.pasajero === true && /No se pudo conectar/.test(e.message));
   assert.equal(pedidos(), 3);
 });
