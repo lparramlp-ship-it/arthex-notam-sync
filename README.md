@@ -26,6 +26,11 @@ y guarda en la base D1 `trace-app` de Cloudflare **solo** los NOTAM con indicado
   403, 429 o 5xx, o no hay conexión: el servicio de token rechaza a veces credenciales
   válidas y la vuelta siguiente funciona. Un 401 no se reintenta. Solo se reintenta el
   token, nunca las consultas, que tienen su propio límite.
+- Primero se pide el token y después se anota el intento de carga completa: un token
+  rechazado no gasta la carga del día.
+- Si solo falló el token (403, 429, 5xx o sin conexión) y la copia tiene menos de 30 minutos,
+  la vuelta termina bien con un aviso (`OMITIDA`). Con 30 minutos o más, un 401 o cualquier
+  otro error, falla y GitHub avisa.
 - Si la carga completa trae NOTAM pero ninguno de Chile, no retira nada y registra el error.
 - El estado (`notam_sync`) dice cuándo fue la última copia buena y el último error: la app
   avisa si la copia está atrasada.

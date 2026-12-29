@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { esDeChile, leerCambios } from '../src/aixm.mjs';
 import { ClienteD1 } from '../src/d1.mjs';
+import { ErrorFaa } from '../src/faa.mjs';
 import { paso } from '../src/sync.mjs';
 
 const fx = (n) => readFileSync(new URL(`./fixtures/${n}`, import.meta.url), 'utf8');
@@ -32,6 +33,7 @@ function faaFalsa({ carga = CARGA, cambios = [] } = {}) {
   const pedidos = [];
   return {
     pedidos,
+    async autorizar() {},
     async json(ruta, params, headers) {
       pedidos.push({ ruta, params, headers });
       if (ruta === '/v1/notams/il/INTERNATIONAL') return { status: 'Success', data: { url: '/v1/content/abc' } };
@@ -124,6 +126,49 @@ test('una carga completa fallida no se reintenta antes de 24 h (límite de la FA
   assert.equal(r.tipo, 'ESPERA');
   assert.equal(faa.pedidos.length, 0);
   assert.equal((await paso(faaFalsa(), db, T0 + 24 * HORA)).tipo, 'COMPLETA');
+});
+
+function sinToken(pasajero = true) {
+  const faa = faaFalsa();
+  faa.autorizar = async () => {
+    throw Object.assign(new ErrorFaa('token HTTP 403'), { pasajero });
+  };
+  return faa;
+}
+const MIN = 60_000;
+
+test('si falla el token, la carga completa no cuenta como intentada y se repite en la vuelta siguiente', async () => {
+  const { s, db } = d1Falsa();
+  await paso(faaFalsa(), db, T0);
+  await paso(faaFalsa(), db, T0 + 12 * HORA);
+  await paso(faaFalsa(), db, T0 + 24 * HORA - 10 * MIN);
+  const r = await paso(sinToken(), db, T0 + 24 * HORA);
+  assert.equal(r.tipo, 'OMITIDA');
+  assert.equal(s.prepare('SELECT intento_completa i FROM notam_sync').get().i, new Date(T0).toISOString());
+  assert.equal((await paso(faaFalsa(), db, T0 + 24 * HORA + 10 * MIN)).tipo, 'COMPLETA');
+});
+
+test('un token fallido pasa sin error solo si la copia tiene menos de 30 minutos', async () => {
+  const { s, db } = d1Falsa();
+  await assert.rejects(paso(sinToken(), db, T0), /403/); // nunca hubo copia
+  await paso(faaFalsa(), db, T0);
+  assert.equal((await paso(sinToken(), db, T0 + 10 * MIN)).tipo, 'OMITIDA');
+  assert.match(s.prepare('SELECT ultimo_error e FROM notam_sync').get().e, /403/);
+  assert.equal((await paso(sinToken(), db, T0 + 20 * MIN)).tipo, 'OMITIDA');
+  await assert.rejects(paso(sinToken(), db, T0 + 30 * MIN), /403/);
+  // Cuenta la hora al terminar los reintentos, no la del comienzo.
+  await assert.rejects(paso(sinToken(), db, T0 + 29 * MIN, 24, () => T0 + 31 * MIN), /403/);
+});
+
+test('las credenciales malas y los errores de las consultas fallan siempre', async () => {
+  const { db } = d1Falsa();
+  await paso(faaFalsa(), db, T0);
+  await assert.rejects(paso(sinToken(false), db, T0 + 10 * MIN), /403/);
+  const mala = faaFalsa();
+  mala.json = async () => {
+    throw Object.assign(new ErrorFaa('token en plena consulta'), { pasajero: true });
+  };
+  await assert.rejects(paso(mala, db, T0 + 10 * MIN), /plena consulta/);
 });
 
 test('limpia lo vencido hace más de 3 días y conserva lo vigente', async () => {
