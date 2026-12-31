@@ -19,7 +19,7 @@ const HORA = 3_600_000;
 const DELTA_MAX = 23 * HORA; // la consulta de cambios no puede ir más de 24 h atrás
 const TRASLAPE = 5 * 60_000; // margen por lo modificado mientras se generaba la carga completa
 const ATRASO_MAX = 30 * 60_000; // desde aquí la app avisa que la copia está atrasada: la vuelta debe fallar
-const LIMPIAR = 3 * 24 * HORA; // lo vencido (término firme), cancelado o retirado se borra a los 3 días
+const LIMPIAR = 3 * 24 * HORA; // lo vencido (término firme), cancelado o retirado se borra a los 3 días (ver la excepción de los reemplazos)
 
 const iso = (ms) => new Date(ms).toISOString();
 const fechaFaa = (ms) => iso(ms).replace(/\.\d{3}Z$/, 'Z');
@@ -78,7 +78,15 @@ async function cargaCompleta(faa, db, ahora) {
   }
   // Un término estimado (EST) no vence solo: se borra cuando la FAA deja de entregarlo o lo cancelan.
   const limite = iso(ahora - LIMPIAR);
-  await db.consultar('DELETE FROM notams WHERE (hasta IS NOT NULL AND hasta_estimado = 0 AND hasta < ?) OR (retirado IS NOT NULL AND retirado < ?) OR (cancelado IS NOT NULL AND cancelado < ?)', [limite, limite, limite]);
+  // Un NOTAMR o NOTAMC se conserva mientras siga guardado el que reemplaza o cancela: la app lo
+  // necesita para no volver a mostrar el anterior si la FAA todavía lo entrega.
+  await db.consultar(
+    `DELETE FROM notams
+     WHERE ((hasta IS NOT NULL AND hasta_estimado = 0 AND hasta < ?) OR (retirado IS NOT NULL AND retirado < ?) OR (cancelado IS NOT NULL AND cancelado < ?))
+       AND NOT (tipo IN ('R', 'C') AND EXISTS (
+         SELECT 1 FROM notams AS v WHERE v.icao = notams.icao AND v.referencia <> '' AND v.referencia <> notams.referencia AND instr(notams.texto, v.referencia) > 0))`,
+    [limite, limite, limite],
+  );
   const generada = Number.isNaN(ms(marca)) ? ahora : Math.min(ms(marca), ahora);
   await db.consultar('UPDATE notam_sync SET ultima_completa = ?, ultimo_ok = ?, cursor = ?, ultimo_error = NULL, vigentes = ? WHERE id = 1', [
     iso(ahora),

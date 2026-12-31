@@ -19,7 +19,8 @@ y guarda en la base D1 `trace-app` de Cloudflare **solo** los NOTAM con indicado
 
 - Solo se escribe lo nuevo o distinto (huella SHA-256): D1 gratuita admite 100.000 escrituras al día.
 - Lo que no viene en la carga completa queda `retirado`; lo vencido, cancelado o retirado
-  se borra a los 3 días.
+  se borra a los 3 días. Un NOTAMR o NOTAMC se conserva mientras siga guardado el que reemplaza
+  o cancela: sin él, Trace volvería a mostrar el anterior si la FAA todavía lo entrega.
 - Una carga completa fallida **no** se reintenta antes de 24 h (se arriesga el bloqueo de
   las claves). Mientras tanto el programa espera y lo deja anotado.
 - El pedido de token se reintenta dos veces (a los 20 y a los 60 s) si la FAA responde
