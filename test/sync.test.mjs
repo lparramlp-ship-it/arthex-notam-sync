@@ -192,3 +192,30 @@ test('un término estimado (EST) ya pasado se conserva mientras la FAA lo siga e
 test('el lector de cambios rechaza respuestas sin éxito', () => {
   assert.throws(() => leerCambios({ status: 'Failure', message: 'x' }));
 });
+
+test('un reemplazo vencido no se borra mientras siga guardado el NOTAM que reemplaza', async () => {
+  const aviso = (id, numero, tipo, texto, fin, icao = 'SCEL') =>
+    `<m:AIXMBasicMessage xmlns:m="m" id="NMS_ID_${id}"><EventTimeSlice><NOTAM><series>A</series><number>${numero}</number><year>2026</year><type>${tipo}</type><effectiveStart>202612010000</effectiveStart><effectiveEnd>${fin}</effectiveEnd><text>${texto}</text><location>${icao}</location></NOTAM></EventTimeSlice></m:AIXMBasicMessage>`;
+  const viejo = aviso(1, 201, 'N', 'A0201/26 NOTAMN RWY CLSD', 'PERM');
+  const todos = [
+    viejo,
+    aviso(2, 202, 'R', 'A0202/26 NOTAMR A0201/26 RWY CLSD', '202612020000'),
+    aviso(3, 203, 'N', 'A0203/26 NOTAMN TWY CLSD', '202612020000'),
+    // La misma referencia en otro aeródromo no cuenta: este reemplazo sí se borra.
+    aviso(4, 204, 'R', 'A0204/26 NOTAMR A0201/26 TWY CLSD', '202612020000', 'SCTB'),
+  ];
+  const { s, db } = d1Falsa();
+  const inicio = Date.parse('2026-12-01T00:00:00Z');
+  const dia = async (n, avisos) => {
+    await paso(faaFalsa({ carga: `<c>${avisos.join('')}</c>` }), db, inicio + n * 24 * HORA);
+    return s.prepare('SELECT referencia FROM notams ORDER BY referencia').all().map((f) => f.referencia);
+  };
+  const otro = aviso(9, 209, 'N', 'A0209/26 NOTAMN ILS U/S', 'PERM');
+  assert.equal((await dia(0, todos)).length, 4);
+  assert.deepEqual(await dia(6, [viejo]), ['A0201/26', 'A0202/26']);
+  assert.deepEqual(await dia(30, [viejo]), ['A0201/26', 'A0202/26']);
+  // Cuando la FAA deja de entregar el anterior, se van los dos.
+  await dia(31, [otro]);
+  await dia(35, [otro]);
+  assert.deepEqual(await dia(36, [otro]), ['A0209/26']);
+});
